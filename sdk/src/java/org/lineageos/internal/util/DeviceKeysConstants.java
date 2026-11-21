@@ -36,7 +36,10 @@ public class DeviceKeysConstants {
         NOTIFICATIONS,
         QS_PANEL,
         AMBIENT_DISPLAY,
-        SYSTEM_POPUP;
+        SYSTEM_POPUP,
+        POWER_MENU,
+        CONTEXTUAL_SEARCH,
+        SILENCE_CALL;
 
         public static Action fromIntSafe(int id) {
             if (id < NOTHING.ordinal() || id >= Action.values().length) {
