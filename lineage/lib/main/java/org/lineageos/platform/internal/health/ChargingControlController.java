@@ -91,7 +91,7 @@ public class ChargingControlController extends LineageHealthFeature {
             return;
         }
 
-        mChargingNotification = new ChargingControlNotification(context, this);
+        mChargingNotification = new ChargingControlNotification(context, this, handler);
 
         mDefaultEnabled = mContext.getResources().getBoolean(
                 R.bool.config_chargingControlEnabled);
@@ -284,7 +284,9 @@ public class ChargingControlController extends LineageHealthFeature {
         // Register setting observer
         registerSettings(MODE_URI, LIMIT_URI, ENABLED_URI, START_TIME_URI, TARGET_TIME_URI);
 
-        handleSettingChange();
+        // Settings, battery and alarm callbacks all run on mHandler; racing them across
+        // threads unregistered the alarm receiver twice and crashed system_server.
+        mHandler.post(this::handleSettingChange);
     }
 
     public boolean isChargingModeSupported(int mode) {
@@ -326,7 +328,7 @@ public class ChargingControlController extends LineageHealthFeature {
                     resetInternalState();
                     mContext.unregisterReceiver(this);
                 }
-            }, disconnectFilter);
+            }, disconnectFilter, null, mHandler);
         }
 
         mCurrentProvider.disable();
@@ -340,7 +342,7 @@ public class ChargingControlController extends LineageHealthFeature {
             mContext.unregisterReceiver(mBattReceiver);
         }
         IntentFilter battFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-        mContext.registerReceiver(mBattReceiver, battFilter);
+        mContext.registerReceiver(mBattReceiver, battFilter, null, mHandler);
     }
 
     private void onPowerDisconnected() {
@@ -467,7 +469,8 @@ public class ChargingControlController extends LineageHealthFeature {
                         updateChargeControl();
                     }
                 };
-                mContext.registerReceiver(mAlarmBroadcastReceiver, alarmChangedFilter);
+                mContext.registerReceiver(mAlarmBroadcastReceiver, alarmChangedFilter, null,
+                        mHandler);
             }
         } else {
             if (mAlarmBroadcastReceiver != null) {
@@ -505,7 +508,7 @@ public class ChargingControlController extends LineageHealthFeature {
                     mContext.unregisterReceiver(mBattReceiver);
                 }
                 IntentFilter battFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-                mContext.registerReceiver(mBattReceiver, battFilter);
+                mContext.registerReceiver(mBattReceiver, battFilter, null, mHandler);
                 Log.i(TAG, "Enabled charging control, start monitoring battery");
             } else {
                 if (mBattReceiver != null) {
