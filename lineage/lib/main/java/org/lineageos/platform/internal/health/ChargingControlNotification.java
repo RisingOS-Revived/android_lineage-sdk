@@ -34,6 +34,7 @@ public class ChargingControlNotification {
     private final ChargingControlController mChargingControlController;
 
     private boolean mIsDoneNotification = false;
+    private boolean mIsHeatNotification = false;
     private boolean mIsNotificationPosted = false;
 
     ChargingControlNotification(Context context, ChargingControlController controller,
@@ -51,7 +52,7 @@ public class ChargingControlNotification {
     }
 
     public void post(int limit, boolean done) {
-        if (mIsNotificationPosted && mIsDoneNotification == done) {
+        if (mIsNotificationPosted && !mIsHeatNotification && mIsDoneNotification == done) {
             return;
         }
 
@@ -70,7 +71,7 @@ public class ChargingControlNotification {
     }
 
     public void post(Long targetTime, boolean done) {
-        if (mIsNotificationPosted && mIsDoneNotification == done) {
+        if (mIsNotificationPosted && !mIsHeatNotification && mIsDoneNotification == done) {
             return;
         }
 
@@ -88,9 +89,25 @@ public class ChargingControlNotification {
         mIsDoneNotification = done;
     }
 
+    /** Tells that charging is on hold until the battery cools down. */
+    public void postHeatPause() {
+        if (mIsHeatNotification) {
+            return;
+        }
+
+        cancel();
+        postNotification(mContext.getString(
+                R.string.charging_control_notification_content_heat));
+
+        mIsNotificationPosted = true;
+        mIsDoneNotification = false;
+        mIsHeatNotification = true;
+    }
+
     public void cancel() {
         cancelChargingControlNotification();
         mIsNotificationPosted = false;
+        mIsHeatNotification = false;
     }
 
     public boolean isPosted() {
@@ -108,7 +125,6 @@ public class ChargingControlNotification {
     }
 
     private void postChargingControlNotification(Long targetTime, int limit) {
-        String title = mContext.getString(R.string.charging_control_notification_title);
         String message = null;
 
         try {
@@ -129,6 +145,10 @@ public class ChargingControlNotification {
             return;
         }
 
+        postNotification(message);
+    }
+
+    private void postNotification(String message) {
         Intent mainIntent = new Intent(INTENT_PARTS);
         mainIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent mainPendingIntent = PendingIntent.getActivity(mContext, 0, mainIntent,
@@ -140,7 +160,8 @@ public class ChargingControlNotification {
 
         Notification.Builder notification =
                 new Notification.Builder(mContext, CHARGING_CONTROL_CHANNEL_ID)
-                        .setContentTitle(title)
+                        .setContentTitle(mContext.getString(
+                                R.string.charging_control_notification_title))
                         .setContentText(message)
                         .setContentIntent(mainPendingIntent)
                         .setSmallIcon(R.drawable.ic_charging_control)

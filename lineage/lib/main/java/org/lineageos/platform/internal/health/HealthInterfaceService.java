@@ -155,6 +155,41 @@ public class HealthInterfaceService extends LineageSystemService {
         }
 
         @Override
+        public boolean isBypassChargingSupported() {
+            return mCCC.isBypassSupported();
+        }
+
+        @Override
+        public boolean isBypassChargingEnabled() {
+            return mCCC.isBypassEnabled();
+        }
+
+        @Override
+        public int getBypassChargingLevel() {
+            return mCCC.getBypassLevel();
+        }
+
+        @Override
+        public boolean setBypassChargingEnabled(boolean enabled) {
+            return mCCC.setBypassEnabled(ChargingControlController.BYPASS_USER, enabled);
+        }
+
+        @Override
+        public boolean setGameBypassChargingEnabled(boolean enabled) {
+            return mCCC.setBypassEnabled(ChargingControlController.BYPASS_GAME, enabled);
+        }
+
+        @Override
+        public boolean isHeatPauseEnabled() {
+            return mCCC.isHeatPauseEnabled();
+        }
+
+        @Override
+        public boolean setHeatPauseEnabled(boolean enabled) {
+            return mCCC.setHeatPauseEnabled(enabled);
+        }
+
+        @Override
         public boolean allowFineGrainedSettings() {
             // We allow fine-grained settings if bypass and toggle or limit modes are supported
             return mCCC.isChargingModeSupported(ChargingControlSupportedMode.TOGGLE)

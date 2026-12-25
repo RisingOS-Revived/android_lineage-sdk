@@ -285,6 +285,105 @@ public class HealthInterface {
     }
 
     /**
+     * Returns whether the battery can be left alone while the charger powers the device
+     *
+     * @return true if bypass charging is supported
+     * @hide
+     */
+    public boolean isBypassChargingSupported() {
+        try {
+            return checkService() && sService.isBypassChargingSupported();
+        } catch (RemoteException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Returns whether bypass charging is on, for the user or for a game
+     *
+     * @return true if bypass charging is on
+     * @hide
+     */
+    public boolean isBypassChargingEnabled() {
+        try {
+            return checkService() && sService.isBypassChargingEnabled();
+        } catch (RemoteException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Returns the level that bypass charging keeps the battery at
+     *
+     * @return the battery level, or -1 until a charger is connected
+     * @hide
+     */
+    public int getBypassChargingLevel() {
+        try {
+            return checkService() ? sService.getBypassChargingLevel() : -1;
+        } catch (RemoteException e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Keeps the battery at its current level until the charger is unplugged. The charging control
+     * settings are left alone, and apply again afterwards.
+     *
+     * @return true if bypass charging was turned on or off
+     * @hide
+     */
+    public boolean setBypassChargingEnabled(boolean enabled) {
+        try {
+            return checkService() && sService.setBypassChargingEnabled(enabled);
+        } catch (RemoteException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Keeps the battery at its current level until the game ends
+     *
+     * @return true if bypass charging was turned on or off
+     * @hide
+     */
+    public boolean setGameBypassChargingEnabled(boolean enabled) {
+        try {
+            return checkService() && sService.setGameBypassChargingEnabled(enabled);
+        } catch (RemoteException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Returns whether charging pauses while the battery is hot
+     *
+     * @return true if charging pauses while the battery is hot
+     * @hide
+     */
+    public boolean isHeatPauseEnabled() {
+        try {
+            return checkService() && sService.isHeatPauseEnabled();
+        } catch (RemoteException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Sets whether charging pauses while the battery is hot
+     *
+     * @return true if the setting was changed
+     * @hide
+     */
+    public boolean setHeatPauseEnabled(boolean enabled) {
+        try {
+            return checkService() && sService.setHeatPauseEnabled(enabled);
+        } catch (RemoteException e) {
+            return false;
+        }
+    }
+
+    /**
      * Returns whether fast charge is supported
      *
      * @return true if fast charge is supported

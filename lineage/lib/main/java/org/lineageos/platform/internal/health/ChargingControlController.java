@@ -35,17 +35,30 @@ import org.lineageos.platform.internal.health.ccprovider.Deadline;
 import org.lineageos.platform.internal.health.ccprovider.Limit;
 import org.lineageos.platform.internal.health.ccprovider.Toggle;
 
+import vendor.lineage.health.ChargingControlSupportedMode;
 import vendor.lineage.health.IChargingControl;
 
 import java.io.PrintWriter;
 
 public class ChargingControlController extends LineageHealthFeature {
+    // Who asked for bypass charging
+    static final int BYPASS_USER = 1;
+    static final int BYPASS_GAME = 1 << 1;
+
+    // The battery is always charged up to this level, even if charging is on hold
+    private static final int MIN_HOLD_LEVEL = 20;
+    private static final int NO_HOLD = -1;
+
+    // Battery temperatures in tenths of a degree Celsius
+    private static final int HEAT_PAUSE_TEMP = 430;
+    private static final int HEAT_RESUME_TEMP = 400;
+
     private final IChargingControl mChargingControl;
     private final ContentResolver mContentResolver;
     private ChargingControlNotification mChargingNotification;
     private LineageHealthBatteryBroadcastReceiver mBattReceiver;
     private BroadcastReceiver mAlarmBroadcastReceiver;
-    private boolean mIsEnabled = false;
+    private boolean mIsMonitoring = false;
 
     // Defaults
     private boolean mDefaultEnabled = false;
@@ -65,18 +78,29 @@ public class ChargingControlController extends LineageHealthFeature {
             LineageSettings.System.CHARGING_CONTROL_START_TIME);
     private final Uri TARGET_TIME_URI = LineageSettings.System.getUriFor(
             LineageSettings.System.CHARGING_CONTROL_TARGET_TIME);
+    private final Uri HEAT_PAUSE_URI = LineageSettings.System.getUriFor(
+            LineageSettings.System.CHARGING_CONTROL_HEAT_PAUSE);
 
     // Internal state
     private float mBatteryPct;
     private boolean mIsPowerConnected;
     private boolean mIsPlugged;
     private boolean mIsControlCancelledOnce;
+    private int mBatteryTemp;
+
+    // Bypass charging. Not saved, so a reboot always goes back to normal charging.
+    private final Object mBypassLock = new Object();
+    private volatile int mBypassReasons;
+    private volatile int mBypassLevel = NO_HOLD;
+    private int mHeatLevel = NO_HOLD;
 
     // Current selected provider
     private ChargingControlProvider mCurrentProvider;
     private Deadline mDeadline;
     private Limit mLimit;
     private Toggle mToggle;
+    // Keeps the battery at a level, for bypass charging and the heat pause
+    private ChargingControlProvider mHoldProvider;
 
     public ChargingControlController(Context context, Handler handler) {
         super(context, handler);
@@ -109,6 +133,11 @@ public class ChargingControlController extends LineageHealthFeature {
         mLimit = new Limit(mChargingControl, mContext);
         mToggle = new Toggle(mChargingControl, mContext);
 
+        mHoldProvider = getProviderForMode(MODE_LIMIT);
+        if (mHoldProvider == mToggle && mToggle.requiresBatteryLevelMonitoring()) {
+            // Without bypass support this turns the charger off, and the battery drains
+            mHoldProvider = null;
+        }
         mCurrentProvider = getProviderForMode(getMode());
         if (mCurrentProvider == null) {
             if (mLimit.isSupported()) {
@@ -231,6 +260,65 @@ public class ChargingControlController extends LineageHealthFeature {
         return true;
     }
 
+    public boolean isBypassSupported() {
+        return mHoldProvider != null
+                && isChargingModeSupported(ChargingControlSupportedMode.BYPASS);
+    }
+
+    public boolean isBypassEnabled() {
+        return mBypassReasons != 0;
+    }
+
+    /** The level the battery is kept at, or -1 until a charger is connected. */
+    public int getBypassLevel() {
+        return mBypassLevel;
+    }
+
+    /**
+     * Keeps the battery at its current level and powers the device from the charger.
+     * {@link #BYPASS_USER} ends when the charger is unplugged, {@link #BYPASS_GAME} when the
+     * game does. Turning it off as the user also turns it off for the running game.
+     */
+    public boolean setBypassEnabled(int reason, boolean enabled) {
+        if (mHoldProvider == null) {
+            return false;
+        }
+
+        synchronized (mBypassLock) {
+            final int reasons;
+            if (enabled) {
+                reasons = mBypassReasons | reason;
+            } else if (reason == BYPASS_USER) {
+                reasons = 0;
+            } else {
+                reasons = mBypassReasons & ~reason;
+            }
+            if (reasons == mBypassReasons) {
+                return true;
+            }
+            mBypassReasons = reasons;
+            if (reasons == 0) {
+                mBypassLevel = NO_HOLD;
+            }
+        }
+
+        mHandler.post(this::handleSettingChange);
+        return true;
+    }
+
+    public boolean isHeatPauseEnabled() {
+        return getBoolean(LineageSettings.System.CHARGING_CONTROL_HEAT_PAUSE, false);
+    }
+
+    public boolean setHeatPauseEnabled(boolean enabled) {
+        if (mHoldProvider == null) {
+            return false;
+        }
+
+        putBoolean(LineageSettings.System.CHARGING_CONTROL_HEAT_PAUSE, enabled);
+        return true;
+    }
+
     public boolean reset() {
         return setEnabled(mDefaultEnabled) && setMode(mDefaultMode) && setLimit(mDefaultLimit)
                 && setStartTime(mDefaultStartTime) && setTargetTime(mDefaultTargetTime);
@@ -240,7 +328,11 @@ public class ChargingControlController extends LineageHealthFeature {
         int battStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
         int battPlugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
 
+        final boolean wasPlugged = mIsPlugged;
         mIsPlugged = battPlugged != 0;
+        if (wasPlugged && !mIsPlugged) {
+            onUnplugged();
+        }
 
         if (battStatus == BatteryManager.BATTERY_STATUS_FULL) {
             mIsControlCancelledOnce = false;
@@ -261,8 +353,64 @@ public class ChargingControlController extends LineageHealthFeature {
         }
 
         mBatteryPct = level * 100 / (float) scale;
+        mBatteryTemp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+        updateHoldLevels();
 
         Log.i(TAG, "mIsPowerConnected: " + mIsPowerConnected + ", mBatteryPct: " + mBatteryPct);
+    }
+
+    private void onUnplugged() {
+        // Cancelling once only applies to the charger that was connected
+        mIsControlCancelledOnce = false;
+        mHeatLevel = NO_HOLD;
+
+        synchronized (mBypassLock) {
+            mBypassLevel = NO_HOLD;
+            if ((mBypassReasons & BYPASS_USER) == 0) {
+                return;
+            }
+            mBypassReasons &= ~BYPASS_USER;
+        }
+        Log.i(TAG, "Charger unplugged, bypass charging is off");
+        mHandler.post(this::handleSettingChange);
+    }
+
+    private void updateHoldLevels() {
+        if (!mIsPlugged) {
+            return;
+        }
+
+        final int currentLevel = Math.max((int) mBatteryPct, MIN_HOLD_LEVEL);
+
+        synchronized (mBypassLock) {
+            if (mBypassReasons != 0 && mBypassLevel == NO_HOLD) {
+                mBypassLevel = currentLevel;
+                Log.i(TAG, "Bypass charging, holding at " + mBypassLevel);
+            }
+        }
+
+        if (!isHeatPauseEnabled()) {
+            mHeatLevel = NO_HOLD;
+        } else if (mHeatLevel == NO_HOLD && mBatteryTemp >= HEAT_PAUSE_TEMP) {
+            mHeatLevel = currentLevel;
+            Log.i(TAG, "Battery is hot, holding at " + mHeatLevel);
+        } else if (mHeatLevel != NO_HOLD && mBatteryTemp <= HEAT_RESUME_TEMP) {
+            mHeatLevel = NO_HOLD;
+            Log.i(TAG, "Battery has cooled down");
+        }
+    }
+
+    /** The lowest level that bypass charging or the heat pause wants to stay at. */
+    private int getHoldLevel() {
+        final int bypassLevel = mBypassLevel;
+        if (bypassLevel == NO_HOLD) {
+            return mHeatLevel;
+        }
+        return mHeatLevel == NO_HOLD ? bypassLevel : Math.min(bypassLevel, mHeatLevel);
+    }
+
+    private boolean needsBatteryMonitoring() {
+        return isEnabled() || isBypassEnabled() || (mHoldProvider != null && isHeatPauseEnabled());
     }
 
     private void updateBatteryInfo() {
@@ -282,7 +430,8 @@ public class ChargingControlController extends LineageHealthFeature {
         }
 
         // Register setting observer
-        registerSettings(MODE_URI, LIMIT_URI, ENABLED_URI, START_TIME_URI, TARGET_TIME_URI);
+        registerSettings(MODE_URI, LIMIT_URI, ENABLED_URI, START_TIME_URI, TARGET_TIME_URI,
+                HEAT_PAUSE_URI);
 
         // Settings, battery and alarm callbacks all run on mHandler; racing them across
         // threads unregistered the alarm receiver twice and crashed system_server.
@@ -331,7 +480,7 @@ public class ChargingControlController extends LineageHealthFeature {
             }, disconnectFilter, null, mHandler);
         }
 
-        mCurrentProvider.disable();
+        disableProviders();
         mChargingNotification.cancel();
     }
 
@@ -428,14 +577,36 @@ public class ChargingControlController extends LineageHealthFeature {
             return;
         }
 
-        if (!isEnabled() || mIsControlCancelledOnce || !mIsPowerConnected) {
-            mCurrentProvider.disable();
+        final int holdLevel = getHoldLevel();
+        if ((!isEnabled() && holdLevel == NO_HOLD) || mIsControlCancelledOnce
+                || !mIsPowerConnected) {
+            disableProviders();
             mChargingNotification.cancel();
             return;
         }
 
         int mode = getMode();
         int limit = getLimit();
+
+        if (holdLevel != NO_HOLD) {
+            if (mCurrentProvider != mHoldProvider) {
+                mCurrentProvider.disable();
+            }
+            mHoldProvider.enable();
+            mHoldProvider.update(mBatteryPct, isEnabled() && mode == MODE_LIMIT
+                    ? Math.min(holdLevel, limit) : holdLevel);
+            // Bypass charging was asked for, only explain the pause that was not
+            if (mHeatLevel != NO_HOLD && !isBypassEnabled()) {
+                mChargingNotification.postHeatPause();
+            } else {
+                mChargingNotification.cancel();
+            }
+            return;
+        }
+
+        if (mHoldProvider != null && mHoldProvider != mCurrentProvider) {
+            mHoldProvider.disable();
+        }
 
         mCurrentProvider.enable();
 
@@ -480,6 +651,13 @@ public class ChargingControlController extends LineageHealthFeature {
         }
     }
 
+    private void disableProviders() {
+        mCurrentProvider.disable();
+        if (mHoldProvider != null) {
+            mHoldProvider.disable();
+        }
+    }
+
     /**
      * Whether the current charging control mode supports supports the mode.
      * Available modes:
@@ -498,10 +676,12 @@ public class ChargingControlController extends LineageHealthFeature {
     private void handleSettingChange() {
         int mode = getMode();
 
-        if (mIsEnabled != isEnabled()) {
-            mIsEnabled = isEnabled();
+        if (mIsMonitoring != needsBatteryMonitoring()) {
+            mIsMonitoring = !mIsMonitoring;
 
-            if (mIsEnabled) {
+            if (mIsMonitoring) {
+                // Nobody told us if the charger was unplugged in the meantime
+                mIsPlugged = false;
                 if (mBattReceiver == null) {
                     mBattReceiver = new LineageHealthBatteryBroadcastReceiver();
                 } else {
@@ -549,9 +729,14 @@ public class ChargingControlController extends LineageHealthFeature {
         pw.println("  Limit: " + getLimit());
         pw.println("  StartTime: " + getStartTime());
         pw.println("  TargetTime: " + getTargetTime());
+        pw.println("  HeatPause: " + isHeatPauseEnabled());
         pw.println();
         pw.println("ChargingControlController State:");
-        pw.println("  mIsEnabled: " + mIsEnabled);
+        pw.println("  mIsMonitoring: " + mIsMonitoring);
+        pw.println("  mBypassReasons: " + mBypassReasons);
+        pw.println("  mBypassLevel: " + mBypassLevel);
+        pw.println("  mHeatLevel: " + mHeatLevel);
+        pw.println("  mBatteryTemp: " + mBatteryTemp);
         pw.println("  mBatteryPct: " + mBatteryPct);
         pw.println("  mIsPowerConnected: " + mIsPowerConnected);
         pw.println("  mIsPlugged: " + mIsPlugged);

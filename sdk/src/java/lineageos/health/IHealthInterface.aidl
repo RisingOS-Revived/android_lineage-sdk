@@ -27,6 +27,15 @@ interface IHealthInterface {
     boolean resetChargingControl();
     boolean allowFineGrainedSettings();
 
+    boolean isBypassChargingSupported();
+    boolean isBypassChargingEnabled();
+    int getBypassChargingLevel();
+    boolean setBypassChargingEnabled(boolean enabled);
+    boolean setGameBypassChargingEnabled(boolean enabled);
+
+    boolean isHeatPauseEnabled();
+    boolean setHeatPauseEnabled(boolean enabled);
+
     boolean isFastChargeSupported();
     int[] getSupportedFastChargeModes();
     int getFastChargeMode();
