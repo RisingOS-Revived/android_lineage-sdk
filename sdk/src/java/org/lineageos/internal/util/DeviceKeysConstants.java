@@ -66,6 +66,7 @@ public class DeviceKeysConstants {
             case PLAY_PAUSE_MUSIC:
             case CYCLE_RINGER_MODE:
             case TORCH:
+            case AMBIENT_DISPLAY:
             case SILENCE_CALL:
             case SLEEP:
             case LAUNCH_CAMERA:
